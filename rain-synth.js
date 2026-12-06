@@ -2,48 +2,57 @@
 // Canal de sonido: Lluvia Suave (Web Audio, sin conexión)
 // =====================================================
 (function () {
-  function initRain() {
+  // Evitar doble inicialización si el script se recarga o se ejecuta dos veces
+  if (window.OndaRainInitialized) return;
+  window.OndaRainInitialized = true;
+
+  function waitForDeps() {
     if (typeof SYNTH_CHANNELS === "undefined" || typeof synthEngine === "undefined") {
-      setTimeout(initRain, 50);
+      setTimeout(waitForDeps, 50);
       return;
     }
+    init();
+  }
 
-    // 1. Registrar el canal de lluvia en la lista de canales sintéticos
-    SYNTH_CHANNELS.push({
-      id: "synth-rain",
-      type: "rain",
-      name: "Lluvia Suave",
-      subtitle: "Sonido de lluvia relajante para dormir o estudiar",
-      emoji: "🌧️",
-      tags: ["lluvia", "naturaleza", "sueño", "relajante"],
-      bpm: 60,
-      wave: "sine",
-      cutoff: 800,
-      chords: []
-    });
+  function init() {
+    // 1. Agregar el canal de lluvia solo si no existe
+    if (!SYNTH_CHANNELS.some((c) => c.id === "synth-rain")) {
+      SYNTH_CHANNELS.push({
+        id: "synth-rain",
+        type: "rain",
+        name: "Lluvia Suave",
+        subtitle: "Sonido de lluvia relajante para dormir o estudiar",
+        emoji: "🌧️",
+        tags: ["lluvia", "naturaleza", "sueño", "relajante"],
+        bpm: 60,
+        wave: "sine",
+        cutoff: 800,
+        chords: []
+      });
+    }
 
-    // 2. Extender synthEngine para soportar tipo "rain" (ruido blanco filtrado)
+    // 2. Extender synthEngine para soportar tipo "rain"
     const originalStart = synthEngine.start.bind(synthEngine);
     const originalStop = synthEngine.stop.bind(synthEngine);
 
     synthEngine.start = function (channel) {
       if (channel && channel.type === "rain") {
-        this.playRain(channel);
-        return;
+        return this.playRain(channel);
       }
-      originalStart(channel);
+      return originalStart(channel);
     };
 
     synthEngine.playRain = function (channel) {
-      this.stop();
+      this.stop(); // detiene cualquier canal previo (incluida lluvia previa)
       this.ensureContext();
       this.activeChannel = channel;
 
+      // Generar buffer de ruido blanco (2 segundos en bucle)
       const bufferSize = this.ctx.sampleRate * 2;
       const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
       const data = buffer.getChannelData(0);
       for (let i = 0; i < bufferSize; i++) {
-        data[i] = Math.random() * 2 - 1;
+        data[i] = (Math.random() * 2 - 1) * 0.5;
       }
 
       const source = this.ctx.createBufferSource();
@@ -56,20 +65,20 @@
       filter.Q.value = 1;
 
       const gain = this.ctx.createGain();
-      gain.gain.value = 0.14;
+      gain.gain.value = 0.25; // volumen audible pero suave
 
       // Modulación muy lenta para variar la intensidad de la lluvia
       const modOsc = this.ctx.createOscillator();
       const modGain = this.ctx.createGain();
-      modOsc.frequency.value = 0.25;
-      modGain.gain.value = 0.04;
+      modOsc.frequency.value = 0.3;
+      modGain.gain.value = 0.05;
       modOsc.connect(modGain);
       modGain.connect(gain.gain);
       modOsc.start();
 
       source.connect(filter);
       filter.connect(gain);
-      gain.connect(this.masterGain);
+      gain.connect(this.ctx.destination); // salida directa para asegurar sonido
 
       source.start();
       this.rainSource = source;
@@ -88,10 +97,14 @@
       }
     };
 
-    // 3. Insertar tarjeta visual en la sección de sonidos relajantes
+    // 3. Función para renderizar/actualizar la tarjeta de lluvia
     function renderRainCard() {
       const grid = document.getElementById("synth-tracks-grid");
-      if (!grid || document.getElementById("synth-rain-card")) return;
+      if (!grid) return;
+
+      // Eliminar existente para evitar duplicados al re-renderizar
+      const existing = document.getElementById("synth-rain-card");
+      if (existing) existing.remove();
 
       const card = document.createElement("div");
       card.id = "synth-rain-card";
@@ -117,7 +130,6 @@
       `;
 
       card.addEventListener("click", (e) => {
-        // Si se hizo clic en el botón de favorito, no reproducir
         if (e.target.closest('[data-fav]')) return;
 
         const cover = document.getElementById("player-cover");
@@ -134,14 +146,13 @@
         card.classList.add("playing");
 
         const rainChan = SYNTH_CHANNELS.find((c) => c.id === "synth-rain");
-        synthEngine.start(rainChan);
+        if (rainChan) synthEngine.start(rainChan);
 
         state.currentItem = { id: "synth-rain", type: "synth", name: "Lluvia Suave" };
         state.isPlaying = true;
         if (typeof updatePlayerUI === "function") updatePlayerUI();
       });
 
-      // Botón favorito de la tarjeta de lluvia
       const favBtn = card.querySelector('[data-fav="synth-rain"]');
       if (favBtn) {
         favBtn.addEventListener("click", (e) => {
@@ -169,7 +180,7 @@
       grid.appendChild(card);
     }
 
-    // 4. Asegurar que renderSynthChannels incluya la tarjeta de lluvia en futuras llamadas
+    // 4. Asegurar que renderSynthChannels incluya la lluvia
     if (typeof renderSynthChannels === "function") {
       const originalRender = renderSynthChannels;
       renderSynthChannels = function () {
@@ -178,9 +189,10 @@
       };
     }
 
-    // 5. Renderizar la tarjeta inmediatamente (cubre el caso si init() ya se ejecutó antes de este script)
-    setTimeout(renderRainCard, 0);
+    // 5. Renderizar inmediatamente y con pequeño delay por si el DOM aún no está listo
+    renderRainCard();
+    setTimeout(renderRainCard, 100);
   }
 
-  initRain();
+  waitForDeps();
 })();
