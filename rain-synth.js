@@ -34,6 +34,9 @@
     // 2. Extender synthEngine para soportar tipo "rain"
     const originalStart = synthEngine.start.bind(synthEngine);
     const originalStop = synthEngine.stop.bind(synthEngine);
+    const originalSetVolume = synthEngine.setVolume.bind(synthEngine);
+
+    let rainGainNode = null;
 
     synthEngine.start = function (channel) {
       if (channel && channel.type === "rain") {
@@ -41,6 +44,23 @@
       }
       return originalStart(channel);
     };
+
+    synthEngine.setVolume = function (vol) {
+      originalSetVolume(vol);
+      // Si hay lluvia activa, actualizar su ganancia respetando el volumen general
+      if (rainGainNode) {
+        const muted = state?.muted ?? false;
+        const base = state?.volume ?? 0.8;
+        rainGainNode.gain.value = muted ? 0 : base * 0.7;
+      }
+    };
+
+    function getRainVolume() {
+      const muted = state?.muted ?? false;
+      if (muted) return 0;
+      const base = state?.volume ?? 0.8;
+      return base * 0.7;
+    }
 
     synthEngine.playRain = function (channel) {
       this.stop(); // detiene cualquier canal previo (incluida lluvia previa)
@@ -52,7 +72,7 @@
       const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
       const data = buffer.getChannelData(0);
       for (let i = 0; i < bufferSize; i++) {
-        data[i] = (Math.random() * 2 - 1) * 0.5;
+        data[i] = (Math.random() * 2 - 1) * 0.8; // amplitud alta para buen volumen
       }
 
       const source = this.ctx.createBufferSource();
@@ -64,8 +84,8 @@
       filter.frequency.value = 700;
       filter.Q.value = 1;
 
-      const gain = this.ctx.createGain();
-      gain.gain.value = 0.25; // volumen audible pero suave
+      rainGainNode = this.ctx.createGain();
+      rainGainNode.gain.value = getRainVolume();
 
       // Modulación muy lenta para variar la intensidad de la lluvia
       const modOsc = this.ctx.createOscillator();
@@ -73,12 +93,14 @@
       modOsc.frequency.value = 0.3;
       modGain.gain.value = 0.05;
       modOsc.connect(modGain);
-      modGain.connect(gain.gain);
+      modGain.connect(rainGainNode.gain);
       modOsc.start();
 
+      // Conectar directo al destino del contexto para evitar la atenuación de masterGain (0.35)
+      // y asegurar que la lluvia se escuche con buen volumen
       source.connect(filter);
-      filter.connect(gain);
-      gain.connect(this.ctx.destination); // salida directa para asegurar sonido
+      filter.connect(rainGainNode);
+      rainGainNode.connect(this.ctx.destination);
 
       source.start();
       this.rainSource = source;
@@ -95,6 +117,7 @@
         try { this.rainModOsc.stop(); } catch (e) {}
         this.rainModOsc = null;
       }
+      rainGainNode = null;
     };
 
     // 3. Función para renderizar/actualizar la tarjeta de lluvia
