@@ -493,6 +493,10 @@ input[type="text"]:focus {
   border-radius: 12px;
   margin-bottom: 18px;
   font-size: 0.9rem;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
 }
 
 .status-banner.error {
@@ -500,11 +504,24 @@ input[type="text"]:focus {
   border-color: rgba(255, 92, 124, 0.4);
 }
 
+.status-action-btn {
+  margin-left: auto;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  color: #fff;
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.status-action-btn:hover {
+  background: rgba(255, 255, 255, 0.2);
+}
+
 .ios-hint {
-  display: flex;
-  align-items: center;
   justify-content: space-between;
-  gap: 12px;
 }
 
 /* Cards grid */
@@ -536,6 +553,11 @@ input[type="text"]:focus {
 .station-card.playing {
   border-color: var(--accent);
   box-shadow: 0 0 0 1px rgba(34, 211, 238, 0.4), var(--shadow);
+}
+
+.station-card.stream-failed {
+  opacity: 0.62;
+  border-color: rgba(255, 92, 124, 0.35);
 }
 
 .card-top {

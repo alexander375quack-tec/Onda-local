@@ -1,10 +1,12 @@
-const CACHE_NAME = "ondalocal-pwa-v4";
+const CACHE_NAME = "ondalocal-pwa-v6";
 const APP_SHELL = [
   "./",
   "./index.html",
   "./styles.css",
   "./app.js",
+  "./stability.js",
   "./search.js",
+  "./rain-synth.js",
   "./mobile.js",
   "./manifest.json",
   "./icon.svg",

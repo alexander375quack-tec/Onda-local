@@ -1,9 +1,40 @@
 // =====================================================
-// Sistema mejorado de búsqueda de estaciones de radio
+// Sistema perfeccionado de búsqueda y filtrado de radio
 // =====================================================
 (function () {
   const RECENT_KEY = "ondalocal_recent_searches";
   const MAX_RECENT = 6;
+  const CACHE_TTL_MS = 3 * 60 * 1000;
+  const MIRROR_TIMEOUT_MS = 5000;
+
+  const FALLBACK_MIRRORS = [
+    "https://de1.api.radio-browser.info/json",
+    "https://fr1.api.radio-browser.info/json",
+    "https://at1.api.radio-browser.info/json",
+    "https://nl1.api.radio-browser.info/json"
+  ];
+
+  // Expansión de sinónimos español <-> etiquetas internacionales de Radio Browser
+  const TAG_SYNONYMS = {
+    noticias: "news",
+    deportes: "sports",
+    clasica: "classical",
+    electronica: "electronic",
+    romantica: "romantic",
+    romanticas: "romantic",
+    baladas: "ballad",
+    relajante: "chillout",
+    lofi: "lo-fi",
+    infantil: "children",
+    cristiana: "christian",
+    regional: "regional mexican",
+    ranchera: "ranchera",
+    banda: "banda",
+    salsa: "salsa",
+    cumbia: "cumbia",
+    latina: "latin",
+    musica: "music"
+  };
 
   const searchInput = document.getElementById("search-input");
   const stateInput = document.getElementById("state-input");
@@ -21,6 +52,8 @@
   const resetFiltersBtn = document.getElementById("reset-filters-btn");
 
   const origFetch = window.fetch.bind(window);
+  const searchCache = new Map();
+  let preferredMirror = FALLBACK_MIRRORS[0];
   let debounceTimer = null;
   let activeSearchAbort = null;
 
@@ -48,9 +81,8 @@
       (item) => normalizeText(item) !== normalizeText(clean)
     );
     current.unshift(clean);
-    const trimmed = current.slice(0, MAX_RECENT);
     try {
-      localStorage.setItem(RECENT_KEY, JSON.stringify(trimmed));
+      localStorage.setItem(RECENT_KEY, JSON.stringify(current.slice(0, MAX_RECENT)));
     } catch {
       // Ignorar errores de almacenamiento
     }
@@ -99,7 +131,7 @@
     }
   }
 
-  function scheduleRadioSearch(delay = 450) {
+  function scheduleRadioSearch(delay = 420) {
     clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => {
       const radioView = document.getElementById("view-radio");
@@ -115,7 +147,8 @@
       searchInput?.value.trim() ||
         stateInput?.value.trim() ||
         tagSelect?.value ||
-        globalToggle?.checked
+        globalToggle?.checked ||
+        (sortSelect && sortSelect.value !== "clickcount")
     );
 
     if (count === null) {
@@ -130,56 +163,86 @@
     }
   }
 
-  // Puntuación de relevancia para ordenar resultados de búsqueda
+  function getCompatibility(station) {
+    if (window.OndaStability?.getStreamCompatibility) {
+      return window.OndaStability.getStreamCompatibility(station);
+    }
+    const url = (station.url_resolved || station.url || "").trim();
+    return { playable: Boolean(url), score: 0, isHttpsStream: url.startsWith("https://") };
+  }
+
   function scoreStation(station, queryNorm) {
-    const isHttpsPage = window.location.protocol === "https:";
-    const streamUrl = (station.url_resolved || station.url || "").toLowerCase();
-    const httpsBonus = isHttpsPage && streamUrl.startsWith("https://") ? 18 : 0;
+    const compat = getCompatibility(station);
     const clicks = Number(station.clickcount || 0);
-    const popularity = Math.log10(clicks + 1) * 6;
+    const votes = Number(station.votes || 0);
+    const popularity = Math.log10(clicks + 1) * 7 + Math.log10(votes + 1) * 3;
 
     if (!queryNorm) {
-      return httpsBonus + popularity;
+      return compat.score + popularity;
     }
 
     const name = normalizeText(station.name);
     const state = normalizeText(station.state);
     const tags = normalizeText(station.tags);
     const country = normalizeText(station.country);
+    const mappedSynonym = TAG_SYNONYMS[queryNorm] || "";
 
     let relevance = 0;
-    if (name === queryNorm) relevance += 120;
-    else if (name.startsWith(queryNorm)) relevance += 85;
-    else if (name.includes(queryNorm)) relevance += 60;
+    if (name === queryNorm) relevance += 130;
+    else if (name.startsWith(queryNorm)) relevance += 90;
+    else if (name.includes(queryNorm)) relevance += 65;
 
-    if (state.includes(queryNorm)) relevance += 42;
-    if (tags.includes(queryNorm)) relevance += 32;
-    if (country.includes(queryNorm)) relevance += 15;
+    if (state.includes(queryNorm)) relevance += 45;
+    if (tags.includes(queryNorm) || (mappedSynonym && tags.includes(mappedSynonym))) {
+      relevance += 36;
+    }
+    if (country.includes(queryNorm)) relevance += 18;
 
-    // Coincidencia por palabras individuales
     const words = queryNorm.split(/\s+/).filter((w) => w.length > 1);
     if (words.length > 1) {
       const haystack = `${name} ${state} ${tags}`;
       const matched = words.filter((w) => haystack.includes(w)).length;
-      relevance += (matched / words.length) * 35;
+      relevance += (matched / words.length) * 38;
     }
 
-    return relevance + httpsBonus + popularity;
+    return relevance + compat.score + popularity;
   }
 
-  function sortStations(stations, queryNorm) {
+  function filterAndSortStations(stations, queryNorm) {
+    const isHttpsPage = window.location.protocol === "https:";
+
+    // Filtrar streams incompatibles (.pls, .asx, HLS no soportado, fallidos)
+    const playable = stations.filter((s) => {
+      const compat = getCompatibility(s);
+      if (!compat.playable) return false;
+      if (window.OndaStability?.isFailed?.(s.stationuuid || s.id)) return false;
+      return true;
+    });
+
+    // En páginas HTTPS, evitar streams HTTP inseguros si hay suficientes HTTPS estables
+    let pool = playable;
+    if (isHttpsPage) {
+      const httpsOnly = playable.filter((s) => getCompatibility(s).isHttpsStream);
+      if (httpsOnly.length >= 6) {
+        pool = httpsOnly;
+      }
+    }
+
     const sortBy = sortSelect?.value || "clickcount";
-    return [...stations].sort((a, b) => {
+    return [...pool].sort((a, b) => {
+      const compatDiff = getCompatibility(b).score - getCompatibility(a).score;
+
       if (sortBy === "name") {
         return (a.name || "").localeCompare(b.name || "", "es");
       }
       if (sortBy === "votes") {
-        return Number(b.votes || 0) - Number(a.votes || 0);
+        const diff = Number(b.votes || 0) - Number(a.votes || 0);
+        return diff !== 0 ? diff : compatDiff;
       }
       if (sortBy === "bitrate") {
-        return Number(b.bitrate || 0) - Number(a.bitrate || 0);
+        const diff = Number(b.bitrate || 0) - Number(a.bitrate || 0);
+        return diff !== 0 ? diff : compatDiff;
       }
-      // Por defecto: relevancia + popularidad
       return scoreStation(b, queryNorm) - scoreStation(a, queryNorm);
     });
   }
@@ -211,14 +274,52 @@
     return out;
   }
 
-  async function queryMirror(baseUrl, searchParams, signal) {
-    const res = await origFetch(`${baseUrl}/stations/search?${searchParams.toString()}`, {
-      signal
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    if (!Array.isArray(data)) throw new Error("Respuesta inválida");
-    return data;
+  async function querySingleMirror(baseUrl, searchParams, externalSignal) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), MIRROR_TIMEOUT_MS);
+    const onExternalAbort = () => controller.abort();
+
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        clearTimeout(timer);
+        throw new DOMException("Aborted", "AbortError");
+      }
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+
+    try {
+      const res = await origFetch(`${baseUrl}/stations/search?${searchParams.toString()}`, {
+        signal: controller.signal
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (!Array.isArray(data)) throw new Error("Respuesta inválida");
+      return data;
+    } finally {
+      clearTimeout(timer);
+      externalSignal?.removeEventListener("abort", onExternalAbort);
+    }
+  }
+
+  async function queryWithFailover(searchParams, signal, initialBaseUrl) {
+    const mirrors = [
+      preferredMirror,
+      initialBaseUrl,
+      ...FALLBACK_MIRRORS
+    ].filter((m, idx, arr) => m && arr.indexOf(m) === idx);
+
+    let lastErr = null;
+    for (const mirror of mirrors) {
+      try {
+        const data = await querySingleMirror(mirror, searchParams, signal);
+        preferredMirror = mirror;
+        return data;
+      } catch (err) {
+        if (err?.name === "AbortError" && signal?.aborted) throw err;
+        lastErr = err;
+      }
+    }
+    throw lastErr || new Error("Todos los servidores de radio fallaron");
   }
 
   async function runSmartSearch(baseUrl, incomingParams, externalSignal) {
@@ -236,6 +337,9 @@
     }
 
     const params = new URLSearchParams(incomingParams.toString());
+    params.set("hidebroken", "true");
+    params.set("lastcheckok", "1");
+
     const forceGlobal = Boolean(globalToggle?.checked);
     if (forceGlobal) {
       params.delete("countrycode");
@@ -245,6 +349,14 @@
     if (sortMode === "votes" || sortMode === "bitrate" || sortMode === "clickcount") {
       params.set("order", sortMode);
       params.set("reverse", "true");
+    }
+
+    const cacheKey = `${params.toString()}|sort=${sortMode}|https=${window.location.protocol}`;
+    const cached = searchCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
+      const freshFiltered = filterAndSortStations(cached.raw, cached.queryNorm).slice(0, 60);
+      updateMetaBar(freshFiltered.length, cached.summary);
+      return freshFiltered;
     }
 
     const queryRaw = (params.get("name") || "").trim();
@@ -259,7 +371,6 @@
 
     const queries = [new URLSearchParams(params.toString())];
 
-    // Búsqueda multicampo cuando hay texto en la barra principal
     if (queryRaw) {
       if (!hasExplicitState) {
         const stateParams = new URLSearchParams(params.toString());
@@ -272,29 +383,29 @@
       if (!hasExplicitTag && queryRaw.split(/\s+/).length <= 2) {
         const tagParams = new URLSearchParams(params.toString());
         tagParams.delete("name");
-        tagParams.set("tag", queryNorm);
+        tagParams.set("tag", TAG_SYNONYMS[queryNorm] || queryNorm);
         tagParams.set("limit", "25");
         queries.push(tagParams);
       }
     }
 
     const settled = await Promise.allSettled(
-      queries.map((q) => queryMirror(baseUrl, q, combinedController.signal))
+      queries.map((q) => queryWithFailover(q, combinedController.signal, baseUrl))
     );
 
     const fulfilled = settled.filter((r) => r.status === "fulfilled");
     if (!fulfilled.length) {
-      throw new Error("No se pudo conectar con el servidor de radio");
+      throw new Error("No se pudo conectar con los servidores de radio");
     }
 
     let combined = fulfilled.flatMap((r) => r.value);
     let usedGlobalFallback = false;
 
-    // Respaldo automático global si no hubo coincidencias en el país seleccionado
+    // Respaldo automático global si no hubo coincidencias verificadas en el país
     if (combined.length === 0 && hasCountry && (queryRaw || hasExplicitState || hasExplicitTag)) {
       const globalParams = new URLSearchParams(params.toString());
       globalParams.delete("countrycode");
-      const globalResults = await queryMirror(baseUrl, globalParams, combinedController.signal);
+      const globalResults = await queryWithFailover(globalParams, combinedController.signal, baseUrl);
       if (globalResults.length > 0) {
         combined = globalResults;
         usedGlobalFallback = true;
@@ -302,20 +413,27 @@
     }
 
     const unique = deduplicateStations(combined);
-    const sorted = sortStations(unique, queryNorm).slice(0, 60);
+    const sorted = filterAndSortStations(unique, queryNorm).slice(0, 60);
 
     const scopeLabel = forceGlobal || usedGlobalFallback
       ? "todo el mundo"
       : countrySelect?.options[countrySelect.selectedIndex]?.textContent || "tu región";
 
-    let summary = `${sorted.length} emisoras en ${scopeLabel}`;
+    let summary = `${sorted.length} emisoras verificadas en ${scopeLabel}`;
     if (usedGlobalFallback) {
-      summary = `Sin coincidencias locales — mostrando ${sorted.length} emisoras globales`;
+      summary = `Sin coincidencias locales — mostrando ${sorted.length} emisoras globales verificadas`;
     } else if (queryRaw) {
-      summary = `${sorted.length} resultados para "${queryRaw}" (${scopeLabel})`;
+      summary = `${sorted.length} resultados verificados para "${queryRaw}" (${scopeLabel})`;
     }
-    updateMetaBar(sorted.length, summary);
 
+    searchCache.set(cacheKey, {
+      ts: Date.now(),
+      raw: unique,
+      queryNorm,
+      summary
+    });
+
+    updateMetaBar(sorted.length, summary);
     return sorted;
   }
 
@@ -338,34 +456,24 @@
       if (err?.name === "AbortError") {
         throw err;
       }
-      // Permitir que app.js pruebe el siguiente espejo o use las emisoras de respaldo
       return new Response("[]", { status: 503 });
     }
   };
 
-  // Eventos de búsqueda mejorados
   if (searchInput) {
-    searchInput.addEventListener("input", () => {
-      scheduleRadioSearch(450);
-    });
+    searchInput.addEventListener("input", () => scheduleRadioSearch(420));
   }
 
   if (stateInput) {
-    stateInput.addEventListener("input", () => {
-      scheduleRadioSearch(450);
-    });
+    stateInput.addEventListener("input", () => scheduleRadioSearch(420));
   }
 
   if (sortSelect) {
-    sortSelect.addEventListener("change", () => {
-      triggerRadioRefresh();
-    });
+    sortSelect.addEventListener("change", () => triggerRadioRefresh());
   }
 
   if (globalToggle) {
-    globalToggle.addEventListener("change", () => {
-      triggerRadioRefresh();
-    });
+    globalToggle.addEventListener("change", () => triggerRadioRefresh());
   }
 
   if (tagSelect) {
