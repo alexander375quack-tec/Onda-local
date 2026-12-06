@@ -169,15 +169,17 @@
       grid.appendChild(card);
     }
 
+    // 4. Asegurar que renderSynthChannels incluya la tarjeta de lluvia en futuras llamadas
     if (typeof renderSynthChannels === "function") {
       const originalRender = renderSynthChannels;
       renderSynthChannels = function () {
         originalRender();
         renderRainCard();
       };
-    } else {
-      window.addEventListener("load", () => setTimeout(renderRainCard, 300));
     }
+
+    // 5. Renderizar la tarjeta inmediatamente (cubre el caso si init() ya se ejecutó antes de este script)
+    setTimeout(renderRainCard, 0);
   }
 
   initRain();
